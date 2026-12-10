@@ -1,0 +1,165 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-14
+            target: aarch64-apple-darwin
+          - os: macos-14
+            target: x86_64-apple-darwin
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Build release binary
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Package tarball and checksum
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          ARCHIVE="wss-${TAG}-${{ matrix.target }}.tar.gz"
+          tar -czf "${ARCHIVE}" -C "target/${{ matrix.target }}/release" wss
+          shasum -a 256 "${ARCHIVE}" > "${ARCHIVE}.sha256"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: wss-${{ matrix.target }}
+          path: |
+            wss-*.tar.gz
+            wss-*.tar.gz.sha256
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Combine checksums
+        run: |
+          cd dist
+          cat *.sha256 > checksums.txt
+          cat checksums.txt
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          gh release create "${TAG}" dist/*.tar.gz dist/checksums.txt \
+            --repo "${GITHUB_REPOSITORY}" \
+            --title "wss ${TAG}" \
+            --generate-notes
+
+  update-homebrew:
+    name: Update Homebrew Tap
+    needs: release
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v')
+    steps:
+      - name: Check HOMEBREW_TAP_TOKEN
+        id: check_token
+        env:
+          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          if [ -n "${TAP_TOKEN}" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "HOMEBREW_TAP_TOKEN secret is not set; skipping automatic tap update."
+          fi
+
+      - name: Download checksums
+        if: steps.check_token.outputs.enabled == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Checkout homebrew-tap
+        if: steps.check_token.outputs.enabled == 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: QuarkPixel/homebrew-tap
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          path: homebrew-tap
+
+      - name: Update Formula/wss.rb
+        if: steps.check_token.outputs.enabled == 'true'
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          VERSION="${TAG#v}"
+          SHA_ARM64=$(awk '{print $1}' "dist/wss-${TAG}-aarch64-apple-darwin.tar.gz.sha256")
+          SHA_X86_64=$(awk '{print $1}' "dist/wss-${TAG}-x86_64-apple-darwin.tar.gz.sha256")
+          SHA_LINUX=$(awk '{print $1}' "dist/wss-${TAG}-x86_64-unknown-linux-gnu.tar.gz.sha256")
+
+          mkdir -p homebrew-tap/Formula
+          cat <<EOF > homebrew-tap/Formula/wss.rb
+          class Wss < Formula
+            desc "Rust CLI to download files from wenshushu.cn via pickup code or share link"
+            homepage "https://github.com/QuarkPixel/wss"
+            version "${VERSION}"
+            license "MIT"
+
+            on_macos do
+              if Hardware::CPU.arm?
+                url "https://github.com/QuarkPixel/wss/releases/download/${TAG}/wss-${TAG}-aarch64-apple-darwin.tar.gz"
+                sha256 "${SHA_ARM64}"
+              else
+                url "https://github.com/QuarkPixel/wss/releases/download/${TAG}/wss-${TAG}-x86_64-apple-darwin.tar.gz"
+                sha256 "${SHA_X86_64}"
+              end
+            end
+
+            on_linux do
+              url "https://github.com/QuarkPixel/wss/releases/download/${TAG}/wss-${TAG}-x86_64-unknown-linux-gnu.tar.gz"
+              sha256 "${SHA_LINUX}"
+            end
+
+            def install
+              bin.install "wss"
+            end
+
+            test do
+              assert_match version.to_s, shell_output("#{bin}/wss --version")
+            end
+          end
+          EOF
+
+          cd homebrew-tap
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/wss.rb
+          if ! git diff --cached --quiet; then
+            git commit -m "wss ${VERSION}"
+            git push
+          fi
