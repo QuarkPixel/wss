@@ -13,41 +13,41 @@ use tokio::io::AsyncWriteExt;
 #[command(
     name = "wss",
     version,
-    about = "通过取件码或分享链接直接下载文叔叔 (wenshushu.cn) 文件",
+    about = "Download files from wenshushu.cn via pickup code or share link",
     args_conflicts_with_subcommands = true
 )]
 struct Cli {
     #[command(subcommand)]
     command: Option<Commands>,
 
-    /// 5 位取件码（如 rnxmb）、分享链接或任务 ID
+    /// 5-character pickup code (e.g. rnxmb), share URL, or task ID
     code: Option<String>,
 
-    /// 下载保存目录（优先级高于环境变量 WSS_OUTPUT_DIR 和配置文件）
+    /// Output directory (overrides WSS_OUTPUT_DIR and saved default)
     #[arg(short, long)]
     output: Option<PathBuf>,
 
-    /// 访问密码（如果分享设置了密码）
+    /// Access password for password-protected shares
     #[arg(short, long, default_value = "")]
     password: String,
 
-    /// 仅列出文件，不执行下载
+    /// List files without downloading
     #[arg(short, long)]
     list: bool,
 
-    /// 覆盖已存在的同名文件
+    /// Overwrite existing files
     #[arg(short, long)]
     force: bool,
 }
 
 #[derive(Subcommand, Debug)]
 enum Commands {
-    /// 查看或设置默认下载目录（保存在 ~/.config/wss/config.toml）
+    /// Show or set the default download directory (~/.config/wss/config.toml)
     Dir {
-        /// 要设置的默认下载目录（不传则查看当前设置）
+        /// Default download directory to save (omit to show current setting)
         path: Option<String>,
 
-        /// 重置为默认下载目录（删除配置文件）
+        /// Reset to default directory (removes config file)
         #[arg(short, long, conflicts_with = "path")]
         reset: bool,
     },
@@ -77,7 +77,7 @@ async fn download_file(
     let dest = output_dir.join(&item.relative_path);
     if dest.exists() && !force {
         bail!(
-            "文件已存在: {}（如需覆盖请加上 -f / --force）",
+            "file already exists: {} (use -f/--force to overwrite)",
             dest.display()
         );
     }
@@ -85,7 +85,7 @@ async fn download_file(
     if let Some(parent) = dest.parent() {
         tokio::fs::create_dir_all(parent)
             .await
-            .with_context(|| format!("创建目录失败: {}", parent.display()))?;
+            .with_context(|| format!("failed to create directory: {}", parent.display()))?;
     }
 
     let url = client.get_download_url(&item.fid).await?;
@@ -94,12 +94,12 @@ async fn download_file(
         .get(&url)
         .send()
         .await
-        .with_context(|| format!("下载请求失败: {}", item.relative_path.display()))?;
+        .with_context(|| format!("download request failed: {}", item.relative_path.display()))?;
 
     let status = resp.status();
     if !status.is_success() {
         bail!(
-            "下载 {} 失败，HTTP 状态码: {status}",
+            "failed to download {} (HTTP {status})",
             item.relative_path.display()
         );
     }
@@ -133,21 +133,23 @@ async fn download_file(
 
     let mut file = tokio::fs::File::create(&part_path)
         .await
-        .with_context(|| format!("创建临时文件失败: {}", part_path.display()))?;
+        .with_context(|| format!("failed to create temp file: {}", part_path.display()))?;
 
     let mut stream = resp.bytes_stream();
     while let Some(chunk_res) = stream.next().await {
-        let chunk = chunk_res.context("读取下载数据流失败")?;
-        file.write_all(&chunk).await.context("写入本地文件失败")?;
+        let chunk = chunk_res.context("failed to read download stream")?;
+        file.write_all(&chunk)
+            .await
+            .context("failed to write local file")?;
         pb.inc(chunk.len() as u64);
     }
 
-    file.flush().await.context("刷新文件缓冲失败")?;
+    file.flush().await.context("failed to flush file buffer")?;
     drop(file);
 
     tokio::fs::rename(&part_path, &dest)
         .await
-        .with_context(|| format!("重命名文件失败: {}", dest.display()))?;
+        .with_context(|| format!("failed to rename temp file to {}", dest.display()))?;
 
     pb.finish_and_clear();
     Ok(dest)
@@ -157,9 +159,9 @@ fn handle_dir(path: Option<String>, reset: bool) -> Result<()> {
     if reset {
         let (cfg_path, removed) = config::reset()?;
         if removed {
-            println!("已重置默认下载目录（删除 {}）", cfg_path.display());
+            println!("Reset default download directory (removed {})", cfg_path.display());
         } else {
-            println!("当前已是默认设置（{} 不存在）", cfg_path.display());
+            println!("Already using default directory ({} does not exist)", cfg_path.display());
         }
         return Ok(());
     }
@@ -167,23 +169,23 @@ fn handle_dir(path: Option<String>, reset: bool) -> Result<()> {
     if let Some(value) = path {
         let cfg_path = config::set_output_dir(&value)?;
         let expanded = config::expand_tilde(value.trim())?;
-        println!("默认下载目录已设为: {}", expanded.display());
-        println!("配置文件: {}", cfg_path.display());
+        println!("Default download directory: {}", expanded.display());
+        println!("Config: {}", cfg_path.display());
         return Ok(());
     }
 
     let cfg_path = config::config_path()?;
     let cfg = config::load()?;
     let effective = config::resolve_output_dir(None, &cfg)?;
-    println!("当前默认下载目录: {}", effective.display());
+    println!("Default download directory: {}", effective.display());
     if let Ok(env_dir) = std::env::var("WSS_OUTPUT_DIR")
         && !env_dir.trim().is_empty()
     {
-        println!("（来自环境变量 WSS_OUTPUT_DIR）");
+        println!("Source: WSS_OUTPUT_DIR environment variable");
     } else if cfg_path.exists() {
-        println!("配置文件: {}", cfg_path.display());
+        println!("Config: {}", cfg_path.display());
     } else {
-        println!("配置文件: {}（未创建）", cfg_path.display());
+        println!("Config: {} (not created)", cfg_path.display());
     }
     Ok(())
 }
@@ -213,18 +215,19 @@ async fn main() -> Result<()> {
     let task = client.get_task_info(&tid, &cli.password).await?;
 
     if !task.remark.is_empty() {
-        println!("备注: {}", task.remark);
+        println!("Remark: {}", task.remark);
     }
 
     let files = client.collect_files(&task.boxid, &task.ufileid).await?;
     if files.is_empty() {
-        println!("该任务下没有可下载的文件。");
+        println!("No downloadable files found.");
         return Ok(());
     }
 
     let total_bytes: u64 = files.iter().map(|f| f.size).sum();
+    let noun = if files.len() == 1 { "file" } else { "files" };
     println!(
-        "共找到 {} 个文件（总大小 {}）：",
+        "Found {} {noun} ({}):",
         files.len(),
         format_size(total_bytes)
     );
@@ -243,7 +246,7 @@ async fn main() -> Result<()> {
 
     for item in &files {
         let saved = download_file(&client, item, &output_dir, cli.force).await?;
-        println!("已保存至: {}", saved.display());
+        println!("Saved: {}", saved.display());
     }
 
     Ok(())

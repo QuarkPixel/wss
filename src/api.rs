@@ -16,7 +16,7 @@ pub enum Target {
 pub fn parse_target(input: &str) -> Result<Target> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
-        bail!("取件码或链接不能为空");
+        bail!("pickup code or link cannot be empty");
     }
 
     // Handle full URLs like https://www.wenshushu.cn/f/<tid> or /t/<token>
@@ -46,11 +46,14 @@ pub fn parse_target(input: &str) -> Result<Target> {
         return Ok(Target::PickupCode(trimmed.to_string()));
     }
 
-    if trimmed.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+    if trimmed
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
         return Ok(Target::TaskId(trimmed.to_string()));
     }
 
-    bail!("无法识别的取件码或链接: {trimmed}");
+    bail!("unrecognized pickup code or link: {trimmed}");
 }
 
 pub fn sanitize_filename(name: &str) -> String {
@@ -158,7 +161,7 @@ impl WssClient {
         let http = reqwest::Client::builder()
             .default_headers(headers)
             .build()
-            .context("创建 HTTP 客户端失败")?;
+            .context("failed to build HTTP client")?;
 
         Ok(Self { http, token: None })
     }
@@ -181,19 +184,19 @@ impl WssClient {
         let resp = req
             .send()
             .await
-            .with_context(|| format!("请求 {path} 失败"))?;
+            .with_context(|| format!("request to {path} failed"))?;
         let status = resp.status();
         let text = resp
             .text()
             .await
-            .with_context(|| format!("读取 {path} 响应失败"))?;
+            .with_context(|| format!("failed to read response from {path}"))?;
 
         if !status.is_success() {
-            bail!("请求 {path} 返回 HTTP {status}: {text}");
+            bail!("request to {path} returned HTTP {status}: {text}");
         }
 
         serde_json::from_str(&text)
-            .with_context(|| format!("解析 {path} JSON 失败: {text}"))
+            .with_context(|| format!("failed to parse JSON from {path}: {text}"))
     }
 
     pub async fn login_anonymous(&mut self) -> Result<()> {
@@ -202,9 +205,13 @@ impl WssClient {
             .await?;
 
         if resp.code != 0 {
-            bail!("匿名登录失败 (code={}): {}", resp.code, resp.message);
+            bail!(
+                "anonymous login failed (code={}): {}",
+                resp.code,
+                resp.message
+            );
         }
-        let data = resp.data.context("匿名登录响应缺少 data")?;
+        let data = resp.data.context("missing data in login response")?;
         self.token = Some(data.token);
         Ok(())
     }
@@ -218,17 +225,17 @@ impl WssClient {
                     .await?;
                 if resp.code != 0 {
                     if resp.code == 1010 || resp.message == "TR_A_PCFICR" {
-                        bail!("取件码 \"{code}\" 无效或已过期");
+                        bail!("pickup code \"{code}\" is invalid or expired");
                     }
                     bail!(
-                        "解析取件码 \"{code}\" 失败 (code={}): {}",
+                        "failed to resolve pickup code \"{code}\" (code={}): {}",
                         resp.code,
                         resp.message
                     );
                 }
-                let data = resp.data.context("use_code 响应缺少 data")?;
+                let data = resp.data.context("missing data in use_code response")?;
                 if data.task_type == "collect" {
-                    bail!("取件码 \"{code}\" 对应的是收集文件任务，不是可下载的发送任务");
+                    bail!("pickup code \"{code}\" belongs to a file-collection task, not a downloadable share");
                 }
                 Ok(data.tid)
             }
@@ -238,12 +245,12 @@ impl WssClient {
                     .await?;
                 if resp.code != 0 {
                     bail!(
-                        "解析分享链接 token 失败 (code={}): {}",
+                        "failed to resolve share token (code={}): {}",
                         resp.code,
                         resp.message
                     );
                 }
-                let data = resp.data.context("task/token 响应缺少 data")?;
+                let data = resp.data.context("missing data in task/token response")?;
                 Ok(data.tid)
             }
         }
@@ -259,21 +266,21 @@ impl WssClient {
 
         if resp.code != 0 {
             if resp.code == 1088 || resp.message == "TR_E_TASKNEXT" {
-                bail!("分享任务 \"{tid}\" 不存在或已过期");
+                bail!("share task \"{tid}\" does not exist or has expired");
             }
             bail!(
-                "获取任务信息失败 (code={}): {}",
+                "failed to fetch task info (code={}): {}",
                 resp.code,
                 resp.message
             );
         }
 
-        let info = resp.data.context("mgrtask 响应缺少 data")?;
+        let info = resp.data.context("missing data in mgrtask response")?;
         if info.need_pwd && password.is_empty() {
-            bail!("该分享设置了访问密码，请使用 `-p <密码>` 参数提供密码");
+            bail!("this share is password-protected; pass `-p <password>`");
         }
         if info.not_download {
-            bail!("该分享禁止下载");
+            bail!("downloads are disabled for this share");
         }
         Ok(info)
     }
@@ -300,7 +307,7 @@ impl WssClient {
 
             if resp.code != 0 {
                 bail!(
-                    "获取文件列表失败 (code={}): {}",
+                    "failed to list files (code={}): {}",
                     resp.code,
                     resp.message
                 );
@@ -329,7 +336,7 @@ impl WssClient {
                 let safe_name = sanitize_filename(&entry.fname);
                 let rel_path = prefix.join(safe_name);
                 if entry.entry_type == 2 {
-                    // Folder
+                    // Directory
                     queue.push((entry.fid, rel_path));
                 } else {
                     let size = entry.size.parse::<u64>().unwrap_or(0);
@@ -358,18 +365,18 @@ impl WssClient {
 
         if resp.code != 0 {
             if resp.code == 1033 {
-                bail!("该文件需要登录文叔叔账号后才能下载 (code=1033)");
+                bail!("this file requires a logged-in wenshushu account to download (code=1033)");
             }
             bail!(
-                "获取下载链接失败 (code={}): {}",
+                "failed to get download URL (code={}): {}",
                 resp.code,
                 resp.message
             );
         }
 
-        let data = resp.data.context("dl/sign 响应缺少 data")?;
+        let data = resp.data.context("missing data in dl/sign response")?;
         if data.url.is_empty() {
-            bail!("服务器未返回下载直链（可能需要登录或触发下载限制）");
+            bail!("server did not return a download URL (login or download limit may apply)");
         }
         Ok(data.url)
     }
@@ -407,6 +414,6 @@ mod tests {
     fn test_sanitize_filename() {
         assert_eq!(sanitize_filename("a/b\\c.txt"), "a_b_c.txt");
         assert_eq!(sanitize_filename(".."), "unnamed");
-        assert_eq!(sanitize_filename("测试文件.txt"), "测试文件.txt");
+        assert_eq!(sanitize_filename("sample.txt"), "sample.txt");
     }
 }

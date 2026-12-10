@@ -18,7 +18,7 @@ pub fn config_path() -> Result<PathBuf> {
         }
     }
 
-    let home = std::env::var_os("HOME").context("无法获取 HOME 环境变量")?;
+    let home = std::env::var_os("HOME").context("HOME environment variable is not set")?;
     Ok(PathBuf::from(home)
         .join(".config")
         .join("wss")
@@ -28,11 +28,11 @@ pub fn config_path() -> Result<PathBuf> {
 /// Expands a leading `~` or `~/` using `$HOME`.
 pub fn expand_tilde(path: &str) -> Result<PathBuf> {
     if path == "~" {
-        let home = std::env::var_os("HOME").context("无法获取 HOME 环境变量")?;
+        let home = std::env::var_os("HOME").context("HOME environment variable is not set")?;
         return Ok(PathBuf::from(home));
     }
     if let Some(rest) = path.strip_prefix("~/") {
-        let home = std::env::var_os("HOME").context("无法获取 HOME 环境变量")?;
+        let home = std::env::var_os("HOME").context("HOME environment variable is not set")?;
         return Ok(PathBuf::from(home).join(rest));
     }
     Ok(PathBuf::from(path))
@@ -49,9 +49,9 @@ fn load_from(path: &Path) -> Result<Config> {
         return Ok(Config::default());
     }
     let content = std::fs::read_to_string(path)
-        .with_context(|| format!("读取配置文件失败: {}", path.display()))?;
+        .with_context(|| format!("failed to read config file: {}", path.display()))?;
     toml::from_str(&content)
-        .with_context(|| format!("解析配置文件失败: {}", path.display()))
+        .with_context(|| format!("failed to parse config file: {}", path.display()))
 }
 
 /// Saves config to disk (creates parent directories only when explicitly saving).
@@ -64,11 +64,11 @@ pub fn save(cfg: &Config) -> Result<PathBuf> {
 fn save_to(path: &Path, cfg: &Config) -> Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
-            .with_context(|| format!("创建配置目录失败: {}", parent.display()))?;
+            .with_context(|| format!("failed to create config directory: {}", parent.display()))?;
     }
-    let content = toml::to_string_pretty(cfg).context("序列化配置失败")?;
+    let content = toml::to_string_pretty(cfg).context("failed to serialize config")?;
     std::fs::write(path, content)
-        .with_context(|| format!("写入配置文件失败: {}", path.display()))?;
+        .with_context(|| format!("failed to write config file: {}", path.display()))?;
     Ok(())
 }
 
@@ -79,7 +79,7 @@ pub fn reset() -> Result<(PathBuf, bool)> {
         return Ok((path, false));
     }
     std::fs::remove_file(&path)
-        .with_context(|| format!("删除配置文件失败: {}", path.display()))?;
+        .with_context(|| format!("failed to remove config file: {}", path.display()))?;
     if let Some(parent) = path.parent() {
         let _ = std::fs::remove_dir(parent); // Only succeeds if empty
     }
@@ -119,7 +119,7 @@ pub fn resolve_output_dir(cli_output: Option<&Path>, cfg: &Config) -> Result<Pat
 pub fn set_output_dir(value: &str) -> Result<PathBuf> {
     let trimmed = value.trim();
     if trimmed.is_empty() {
-        bail!("下载目录不能为空；如需恢复默认请运行 `wss dir --reset`");
+        bail!("output directory cannot be empty; run `wss dir --reset` to restore the default");
     }
     let mut cfg = load()?;
     cfg.output_dir = Some(trimmed.to_string());
