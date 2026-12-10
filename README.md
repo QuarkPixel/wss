@@ -8,12 +8,6 @@
 brew install QuarkPixel/tap/wss
 ```
 
-升级：
-
-```bash
-brew upgrade wss
-```
-
 ## 使用
 
 ```bash
