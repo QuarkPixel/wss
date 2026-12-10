@@ -116,20 +116,13 @@ pub fn resolve_output_dir(cli_output: Option<&Path>, cfg: &Config) -> Result<Pat
     Ok(PathBuf::from("."))
 }
 
-pub fn set_key(key: &str, value: &str) -> Result<PathBuf> {
-    let mut cfg = load()?;
-    match key {
-        "output" | "output_dir" | "output-dir" => {
-            let trimmed = value.trim();
-            if trimmed.is_empty() {
-                bail!("output_dir 不能为空；如需恢复默认请运行 `wss config reset`");
-            }
-            cfg.output_dir = Some(trimmed.to_string());
-        }
-        _ => {
-            bail!("不支持的配置项: \"{key}\"（目前支持: output / output_dir）");
-        }
+pub fn set_output_dir(value: &str) -> Result<PathBuf> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        bail!("下载目录不能为空；如需恢复默认请运行 `wss dir --reset`");
     }
+    let mut cfg = load()?;
+    cfg.output_dir = Some(trimmed.to_string());
     save(&cfg)
 }
 

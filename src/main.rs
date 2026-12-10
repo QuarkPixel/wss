@@ -42,26 +42,15 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Commands {
-    /// 管理 ~/.config/wss/config.toml 持久化配置
-    Config {
-        #[command(subcommand)]
-        action: ConfigAction,
-    },
-}
+    /// 查看或设置默认下载目录（保存在 ~/.config/wss/config.toml）
+    Dir {
+        /// 要设置的默认下载目录（不传则查看当前设置）
+        path: Option<String>,
 
-#[derive(Subcommand, Debug)]
-enum ConfigAction {
-    /// 查看当前配置和生效的下载目录
-    Show,
-    /// 设置配置项（如: wss config set output ~/Downloads）
-    Set {
-        /// 配置项名称（output / output_dir）
-        key: String,
-        /// 配置项值
-        value: String,
+        /// 重置为默认下载目录（删除配置文件）
+        #[arg(short, long, conflicts_with = "path")]
+        reset: bool,
     },
-    /// 删除配置文件并恢复默认设置
-    Reset,
 }
 
 fn format_size(bytes: u64) -> String {
@@ -164,54 +153,47 @@ async fn download_file(
     Ok(dest)
 }
 
-fn handle_config(action: ConfigAction) -> Result<()> {
-    match action {
-        ConfigAction::Show => {
-            let path = config::config_path()?;
-            let cfg = config::load()?;
-            let effective = config::resolve_output_dir(None, &cfg)?;
-            println!(
-                "配置文件: {} ({})",
-                path.display(),
-                if path.exists() { "已存在" } else { "未创建" }
-            );
-            println!(
-                "config.output_dir: {}",
-                cfg.output_dir.as_deref().unwrap_or("<未设置>")
-            );
-            if let Ok(env_dir) = std::env::var("WSS_OUTPUT_DIR")
-                && !env_dir.trim().is_empty()
-            {
-                println!("env.WSS_OUTPUT_DIR: {env_dir}");
-            }
-            println!("当前生效下载目录: {}", effective.display());
-            Ok(())
+fn handle_dir(path: Option<String>, reset: bool) -> Result<()> {
+    if reset {
+        let (cfg_path, removed) = config::reset()?;
+        if removed {
+            println!("已重置默认下载目录（删除 {}）", cfg_path.display());
+        } else {
+            println!("当前已是默认设置（{} 不存在）", cfg_path.display());
         }
-        ConfigAction::Set { key, value } => {
-            let path = config::set_key(&key, &value)?;
-            let expanded = config::expand_tilde(value.trim())?;
-            println!("已更新配置: {}", path.display());
-            println!("默认下载目录: {} (展开为 {})", value.trim(), expanded.display());
-            Ok(())
-        }
-        ConfigAction::Reset => {
-            let (path, removed) = config::reset()?;
-            if removed {
-                println!("已删除配置文件: {}", path.display());
-            } else {
-                println!("配置文件不存在，无需重置: {}", path.display());
-            }
-            Ok(())
-        }
+        return Ok(());
     }
+
+    if let Some(value) = path {
+        let cfg_path = config::set_output_dir(&value)?;
+        let expanded = config::expand_tilde(value.trim())?;
+        println!("默认下载目录已设为: {}", expanded.display());
+        println!("配置文件: {}", cfg_path.display());
+        return Ok(());
+    }
+
+    let cfg_path = config::config_path()?;
+    let cfg = config::load()?;
+    let effective = config::resolve_output_dir(None, &cfg)?;
+    println!("当前默认下载目录: {}", effective.display());
+    if let Ok(env_dir) = std::env::var("WSS_OUTPUT_DIR")
+        && !env_dir.trim().is_empty()
+    {
+        println!("（来自环境变量 WSS_OUTPUT_DIR）");
+    } else if cfg_path.exists() {
+        println!("配置文件: {}", cfg_path.display());
+    } else {
+        println!("配置文件: {}（未创建）", cfg_path.display());
+    }
+    Ok(())
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
 
-    if let Some(Commands::Config { action }) = cli.command {
-        return handle_config(action);
+    if let Some(Commands::Dir { path, reset }) = cli.command {
+        return handle_dir(path, reset);
     }
 
     let Some(code) = cli.code else {
